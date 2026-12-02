@@ -268,29 +268,42 @@ def nasa_weather(code: str):
 
 
 def air_quality(code: str):
-    email, key = os.getenv("AQS_EMAIL"), os.getenv("AQS_API_KEY")
-    if not email or not key:
-        return {}, "EPA AQS omitted: configure AQS_EMAIL and AQS_API_KEY to enable this historical source."
-    # AQS returns annual county summaries; average county-level annual measures per year/state.
-    yearly = {}
-    for year in range(date.today().year - 5, date.today().year - 1):
-        measures = []
-        for param in ("88101", "44201"):
-            url = "https://aqs.epa.gov/data/api/annualData/byState?" + urlencode({"email": email, "key": key, "param": param, "bdate": f"{year}0101", "edate": f"{year}1231", "state": STATE_FIPS[code]})
-            data = get_json(url, 86400)
-            vals = [number(r.get("arithmetic_mean")) for r in data.get("Data", []) if number(r.get("arithmetic_mean")) is not None]
-            measures.append(float(np.mean(vals)) if vals else np.nan)
-        if any(np.isfinite(v) for v in measures):
-            yearly[year] = measures
-    # Annual data are only joined to weeks if AQS returned historical summaries.
-    return yearly, "EPA AQS annual state summary · retrospective feature"
+    """Fetch recent modeled PM and AQI at a representative point in the state."""
+    _name, lat, lon = STATES[code]
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "hourly": "pm10,pm2_5,us_aqi",
+        "past_days": 92,
+        "forecast_days": 0,
+        "domains": "cams_global",
+        "timezone": "GMT",
+    }
+    url = "https://air-quality-api.open-meteo.com/v1/air-quality?" + urlencode(params)
+    data = get_json(url, 3600)
+    hourly = data.get("hourly", {})
+    times = hourly.get("time", [])
+    weekly = {}
+    for i, timestamp in enumerate(times):
+        try:
+            observed = datetime.fromisoformat(timestamp).date()
+        except (TypeError, ValueError):
+            continue
+        monday = observed - timedelta(days=observed.weekday())
+        bucket = weekly.setdefault(monday.isoformat(), [[], [], []])
+        for column, field in enumerate(("pm2_5", "pm10", "us_aqi")):
+            values = hourly.get(field, [])
+            value = number(values[i]) if i < len(values) else None
+            if value is not None:
+                bucket[column].append(value)
+    result = {week: [float(np.mean(values)) if values else np.nan for values in columns]
+              for week, columns in weekly.items() if any(values for values in columns)}
+    if len(result) < 6:
+        return {}, "Open-Meteo returned fewer than six usable weekly air-quality observations."
+    return result, "Open-Meteo CAMS global modeled PM2.5, PM10, and U.S. AQI · state representative point · recent 92-day window"
 
 
-STATE_FIPS = {"01":"AL","02":"AK","04":"AZ","05":"AR","06":"CA","08":"CO","09":"CT","10":"DE","11":"DC","12":"FL","13":"GA","15":"HI","16":"ID","17":"IL","18":"IN","19":"IA","20":"KS","21":"KY","22":"LA","23":"ME","24":"MD","25":"MA","26":"MI","27":"MN","28":"MS","29":"MO","30":"MT","31":"NE","32":"NV","33":"NH","34":"NJ","35":"NM","36":"NY","37":"NC","38":"ND","39":"OH","40":"OK","41":"OR","42":"PA","44":"RI","45":"SC","46":"SD","47":"TN","48":"TX","49":"UT","50":"VT","51":"VA","53":"WA","54":"WV","55":"WI","56":"WY"}
-STATE_FIPS = {v: k for k, v in STATE_FIPS.items()}
-
-
-def feature_matrix(dates, values, wastewater, weather, aqs, included):
+def feature_matrix(dates, values, wastewater, weather, air_quality_data, included):
     xrows = []
     for i in range(26, len(values)):
         d = date.fromisoformat(dates[i])
@@ -301,8 +314,9 @@ def feature_matrix(dates, values, wastewater, weather, aqs, included):
         if "weather" in included:
             wx = asof(weather, dates[i])
             row.extend(wx if wx else (np.nan, np.nan))
-        if "aqs" in included:
-            row.extend(aqs.get(d.year, (np.nan,np.nan)))
+        if "air_quality" in included:
+            air = asof(air_quality_data, dates[i])
+            row.extend(air if air else (np.nan, np.nan, np.nan))
         xrows.append(row)
     return np.asarray(xrows, dtype=float)
 
@@ -321,16 +335,20 @@ def fit_predict(train_x, train_y, test_x):
     return np.maximum(0, vx @ beta)
 
 
-def model_run(dates, values, wastewater, weather, aqs):
-    nested = [([], "Admissions only"), (["wastewater"], "+ Wastewater"), (["wastewater", "weather"], "+ Weather"), (["wastewater", "weather", "aqs"], "+ EPA air quality")]
-    names = {"wastewater":"CDC wastewater", "weather":"NASA POWER weather", "aqs":"EPA AQS"}
+def model_run(dates, values, wastewater, weather, air_quality_data):
+    nested = [([], "Admissions only"), (["wastewater"], "+ Wastewater"), (["wastewater", "weather"], "+ Weather"), (["wastewater", "weather", "air_quality"], "+ Open-Meteo air quality")]
+    feature_labels = {"wastewater":"CDC wastewater", "weather":"NASA POWER weather", "air_quality":"Open-Meteo air quality"}
     output = []
+    common_air_quality_origins = None
+    if air_quality_data:
+        air_matrix = feature_matrix(dates, values, wastewater, weather, air_quality_data, ["air_quality"])
+        common_air_quality_origins = [i for i in range(len(air_matrix)) if np.isfinite(air_matrix[i, -3:]).any()]
     for features, label in nested:
         # Do not publish apparent feature lift when a source has no observations.
-        if any((name == "wastewater" and not wastewater) or (name == "weather" and not weather) or (name == "aqs" and not aqs) for name in features):
-            output.append({"name":label,"features":features,"mae":None,"n":0,"forecast":[]})
+        if any((name == "wastewater" and not wastewater) or (name == "weather" and not weather) or (name == "air_quality" and not air_quality_data) for name in features):
+            output.append({"name":label,"features":[feature_labels[name] for name in features],"mae":None,"n":0,"forecast":[]})
             continue
-        matrix = feature_matrix(dates, values, wastewater, weather, aqs, features)
+        matrix = feature_matrix(dates, values, wastewater, weather, air_quality_data, features)
         horizon_scores, horizon_forecasts, horizon_errors = {}, {}, {}
         current_x = matrix[-1:]
         for horizon in (1, 2, 4):
@@ -342,8 +360,14 @@ def model_run(dates, values, wastewater, weather, aqs):
             x = matrix[:usable]
             y = np.asarray(values[26+horizon:26+horizon+usable], dtype=float)
             holdout_start = max(15, usable - 20)
+            validation_indices = list(range(holdout_start, usable))
+            if common_air_quality_origins is not None:
+                validation_indices = [i for i in validation_indices if i in common_air_quality_origins]
+            if "air_quality" in features and len(validation_indices) < 6:
+                horizon_scores[horizon] = None
+                continue
             errors = []
-            for i in range(holdout_start, usable):
+            for i in validation_indices:
                 pred = fit_predict(x[:i], y[:i], x[i:i+1])[0]
                 errors.append(abs(float(y[i] - pred)))
             point = float(fit_predict(x, y, current_x)[0])
@@ -352,7 +376,7 @@ def model_run(dates, values, wastewater, weather, aqs):
             horizon_scores[horizon] = round(float(np.mean(errors)), 2) if errors else None
         score_values = [v for v in horizon_scores.values() if v is not None]
         mae = float(np.mean(score_values)) if score_values else None
-        output.append({"name": label, "features": features, "mae": round(mae, 2) if mae is not None else None,
+        output.append({"name": label, "features": [feature_labels[name] for name in features], "mae": round(mae, 2) if mae is not None else None,
                        "mae_by_horizon": horizon_scores, "n": min((len(e) for e in horizon_errors.values()), default=0),
                        "forecast": horizon_forecasts, "residuals": horizon_errors})
     # Use the best nested model by rolling MAE, with the baseline as a fallback.
@@ -441,7 +465,7 @@ def forecast(request: ForecastRequest):
     with ThreadPoolExecutor(max_workers=3) as pool:
         ww_future = pool.submit(wastewater_series, code)
         weather_future = pool.submit(nasa_weather, code)
-        aqs_future = pool.submit(air_quality, code)
+        air_quality_future = pool.submit(air_quality, code)
         try:
             wastewater_by_disease, wastewater_details = ww_future.result()
         except Exception as exc:
@@ -456,11 +480,11 @@ def forecast(request: ForecastRequest):
         except Exception as exc:
             weather = {}; statuses.append({"name":"NASA POWER weather", "status":"unavailable", "geography":STATES[code][0], "detail":str(exc)})
         try:
-            aqs, detail = aqs_future.result()
-            statuses.append({"name":"EPA AQS", "status":"available" if aqs else "unavailable", "geography":STATES[code][0], "detail":detail})
-        except Exception:
-            aqs = {}; statuses.append({"name":"EPA AQS", "status":"unavailable", "geography":STATES[code][0], "detail":"EPA AQS request failed; check credentials and source availability."})
-    forecasts, sigma, models = model_run(dates, values, wastewater, weather, aqs)
+            air_quality_data, detail = air_quality_future.result()
+            statuses.append({"name":"Open-Meteo air quality", "status":"available" if air_quality_data else "unavailable", "geography":f"{STATES[code][0]} representative point", "detail":detail})
+        except Exception as exc:
+            air_quality_data = {}; statuses.append({"name":"Open-Meteo air quality", "status":"unavailable", "geography":STATES[code][0], "detail":f"Open-Meteo air-quality request failed: {exc}"})
+    forecasts, sigma, models = model_run(dates, values, wastewater, weather, air_quality_data)
     # If use hospital input, do not apply jurisdiction scale features with incompatible units.
     current = values[-1]
     history = [{"week":d,"value":round(v,3)} for d,v in zip(dates[-52:],values[-52:])]

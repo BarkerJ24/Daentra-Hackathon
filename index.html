@@ -70,9 +70,9 @@
     </section>
   </main>
 
-  <div class="section-row"><div><h2>Does each signal improve the forecast?</h2><p>Rolling held-out backtest for the selected disease</p></div><span class="pill">Weather is a state-centroid proxy · AQS needs API credentials</span></div>
+  <div class="section-row"><div><h2>Does each signal improve the forecast?</h2><p>Rolling held-out backtest for the selected disease</p></div><span class="pill">Weather and air quality use representative grid points</span></div>
   <section class="model-grid" id="model-grid" aria-label="Rolling model comparison"></section>
-  <div class="model-note"><strong>Comparison ladder:</strong> admissions history → add wastewater → add NASA weather → add EPA air-quality data. MAE is computed from rolling held-out predictions. Scores are unavailable when the required source or backtest history is missing.</div>
+  <div class="model-note"><strong>Comparison ladder:</strong> admissions history → add wastewater → add NASA weather → add Open-Meteo modeled PM2.5, PM10, and U.S. AQI. Air-quality scores use the same recent holdout weeks with observed model data; its history is limited to a recent window. Values come from CAMS ENSEMBLE through <a href="https://open-meteo.com/en/docs/air-quality-api" target="_blank" rel="noreferrer">Open-Meteo</a>. These are modeled estimates, not regulatory monitor readings. Scores are unavailable when source coverage is insufficient.</div>
 
   <section class="upload-card"><div><h2>Use one hospital’s weekly med-surg data</h2><p>Map a CSV export, review validation warnings, or enter a few weeks manually. Patient-origin ZIP counts are optional.</p></div><button type="button" id="open-upload">Open hospital data</button></section>
   <footer class="footer"><span>Predictions are estimates, not clinical guidance. Review source coverage and uncertainty.</span><span>52+ weeks recommended; shorter histories accepted with a seasonal-context warning. No patient-level data.</span></footer>
