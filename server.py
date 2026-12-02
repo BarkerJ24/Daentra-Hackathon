@@ -94,15 +94,31 @@ def state_for(token: str) -> tuple[str, str]:
 
 def records_for_state(dataset: str, code: str):
     if dataset in ("ua7e-t2fy", "vdzy-6i9v"):
-        url = f"{CDC}/{dataset}.json?" + urlencode({"$limit": 50000, "$where": f"upper(jurisdiction)='{STATES[code][0].upper()}'"})
+        state_name = STATES[code][0]
+        url = f"{CDC}/{dataset}.json?" + urlencode({"$limit": 50000, "$where": f"upper(jurisdiction)='{state_name.upper()}'"})
         try:
             rows = get_json(url)
             if rows:
                 return rows
         except Exception:
             pass
-        rows = get_json(f"{CDC}/{dataset}.json?" + urlencode({"$limit": 50000}))
-        return [r for r in rows if str(r.get("jurisdiction", "")).strip().casefold() == STATES[code][0].casefold()]
+        all_rows = get_json(f"{CDC}/{dataset}.json?" + urlencode({"$limit": 50000}))
+        wanted_name = re.sub(r"[^a-z0-9]", "", state_name.casefold())
+        matched = []
+        for row in all_rows:
+            location_values = [value for key, value in row.items()
+                               if re.sub(r"[^a-z0-9]", "", str(key).casefold())
+                               in {"jurisdiction", "state", "statename", "geographicaggregation", "geography"}]
+            normalized_values = [re.sub(r"[^a-z0-9]", "", str(value).casefold()) for value in location_values if value is not None]
+            if any(value == code.casefold() or value == wanted_name
+                   or value.startswith(wanted_name) or value.endswith(wanted_name)
+                   for value in normalized_values):
+                matched.append(row)
+        if not matched:
+            sample = sorted({str(row.get("jurisdiction", row.get("geographic_aggregation", row.get("state", ""))))
+                             for row in all_rows if row.get("jurisdiction", row.get("geographic_aggregation", row.get("state")))})[:12]
+            raise ValueError(f"No rows matched {state_name}. CDC jurisdiction examples: {', '.join(sample) or 'none returned'}.")
+        return matched
     url = f"{CDC}/{dataset}.json?" + urlencode({"$limit": 50000, "$where": f"upper(state)='{code}' OR upper(jurisdiction)='{code}'"})
     try:
         rows = get_json(url)
@@ -179,14 +195,29 @@ def admissions_data(code: str, disease: str):
 
 
 def wastewater_series(code: str):
-    rows = records_for_state("atcp-73re", code)
+    # The active CDC WVAL feed uses state_territory, week_end, site_wval,
+    # and pathogen_target; older drafts of this API expected a retired schema.
+    rows = []
+    for geography in (code, STATES[code][0]):
+        url = f"{CDC}/atcp-73re.json?" + urlencode({
+            "$limit": 50000,
+            "$where": f"upper(state_territory)='{geography.upper()}'",
+        })
+        try:
+            rows = get_json(url)
+        except Exception:
+            continue
+        if rows:
+            break
     by_week = {}
     for row in rows:
-        raw_date = next((row.get(k) for k in ("date", "sample_collect_date", "week_end") if row.get(k)), None)
-        raw_state = str(row.get("state", row.get("state_name", ""))).upper()
-        raw_value = next((row.get(k) for k in ("ptc_15d", "percentile", "wwi", "concentration") if row.get(k) not in (None, "")), None)
-        val = number(raw_value)
-        if not raw_date or val is None or raw_state not in (code, STATES[code][0].upper()):
+        raw_state = str(row.get("state_territory", "")).strip()
+        pathogen = str(row.get("pathogen_target", "")).strip().casefold()
+        raw_date = row.get("week_end")
+        val = number(row.get("site_wval"))
+        if (not raw_date or val is None
+                or raw_state.casefold() not in (code.casefold(), STATES[code][0].casefold())
+                or pathogen not in ("sars-cov-2", "sars cov 2", "covid-19")):
             continue
         try:
             week = date.fromisoformat(str(raw_date)[:10])
@@ -196,7 +227,7 @@ def wastewater_series(code: str):
     weekly = sorted((d, float(np.median(v))) for d, v in by_week.items())
     if len(weekly) < 6:
         return {}, "CDC wastewater coverage is not available for this state series."
-    return {d.isoformat(): v for d, v in weekly}, f"CDC wastewater · state aggregate from {len(weekly)} dated observations"
+    return {d.isoformat(): v for d, v in weekly}, f"CDC WVAL · median of {len(weekly)} state weekly observations"
 
 
 def nasa_weather(code: str):
@@ -211,7 +242,7 @@ def nasa_weather(code: str):
     for key, temp in props.get("T2M", {}).items():
         rain = number(props.get("PRECTOTCORR", {}).get(key))
         temp = number(temp)
-        if temp is None or rain is None or temp < -90:
+        if temp is None or rain is None or temp < -90 or rain < 0:
             continue
         d = datetime.strptime(key, "%Y%m%d").date()
         monday = d - timedelta(days=d.weekday())
@@ -228,7 +259,7 @@ def air_quality(code: str):
     for year in range(date.today().year - 5, date.today().year - 1):
         measures = []
         for param in ("88101", "44201"):
-            url = "https://aqs.epa.gov/data/api/annualData/byState?" + urlencode({"email": email, "key": key, "param": param, "year": year, "state": STATE_FIPS[code]})
+            url = "https://aqs.epa.gov/data/api/annualData/byState?" + urlencode({"email": email, "key": key, "param": param, "bdate": f"{year}0101", "edate": f"{year}1231", "state": STATE_FIPS[code]})
             data = get_json(url, 86400)
             vals = [number(r.get("arithmetic_mean")) for r in data.get("Data", []) if number(r.get("arithmetic_mean")) is not None]
             measures.append(float(np.mean(vals)) if vals else np.nan)
@@ -319,7 +350,7 @@ def model_run(dates, values, wastewater, weather, aqs):
     residuals = chosen["residuals"]
     sigma = {h: float(np.quantile(chosen["residuals"].get(h, []), .8)) if chosen["residuals"].get(h) else None for h in (1,2,4)}
     for m in output:
-        m.pop("residuals")
+        m.pop("residuals", None)
     return forecasts, sigma, output
 
 
