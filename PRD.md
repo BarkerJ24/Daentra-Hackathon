@@ -32,7 +32,7 @@ Avoiding unnecessary staffing and capacity costs is an intended benefit. The pro
 - Resolve each dataset independently and report the actual geography, source date, and distance or coverage status where applicable.
 - Use wastewater site service-area coverage when available. A nearby site must not be presented as covering a ZIP unless its service area supports that match.
 - Show hospital admissions at the state or jurisdiction level that contains the ZIP. Never substitute a neighboring state’s series.
-- If a source has no usable coverage, explain that instead of inventing a match. The preview uses fictional mappings and values only.
+- If a source has no usable coverage, explain that instead of inventing a match. The live prototype resolves ZIP codes to their containing state and reports the geography available from each public source. Source coverage can still be absent or incomplete.
 
 ## Hospital data workflow
 
@@ -40,7 +40,7 @@ Hospitals may export similar summaries with different column names. The import f
 
 1. Offer a downloadable CSV template.
 2. Let a planner map exported columns to the app’s standard fields.
-3. Preview the interpreted rows and flag missing weeks, duplicate records, invalid disease labels, negative counts, and incomplete ZIP breakdowns.
+3. Preview the interpreted rows and flag missing weeks per disease, duplicate week/disease/ZIP records (including duplicate totals), invalid disease labels, negative counts, and incomplete ZIP breakdowns. If ZIP counts are supplied, use one `ALL` row as the weekly total and compare it with the sum of ZIP rows; warn when the total is absent or the counts do not reconcile. A blank ZIP means unknown origin, not the total.
 4. Accept aggregate historical weekly respiratory admissions by disease, with optional patient-origin ZIP counts to describe the hospital’s catchment and estimate its share of regional demand.
 5. Accept optional weekly occupied med-surg beds (census) and weekly staffed med-surg bed counts. Weekly capacity may change over time.
 6. Provide an on-screen form for a few manually entered weeks and a current staffed-bed count when that value is missing from the CSV.
@@ -64,7 +64,7 @@ Show declining occupancy as a trend for resource-planning context, but do not cr
 
 ## MVP scope
 
-- Synthetic-data preview with clear labels and an illustrative Utah-first workflow.
+- Live-data prototype with clear source labels and a Utah-first workflow.
 - One hospital’s med-surg unit per forecast.
 - U.S. ZIP/state search concept with per-source geography labels.
 - 1-, 2-, and 4-week forecasts for COVID-19, influenza, and RSV.
@@ -93,6 +93,7 @@ Show declining occupancy as a trend for resource-planning context, but do not cr
 ## Data sources
 
 - [CDC Weekly Hospital Respiratory Admissions by Jurisdiction](https://data.cdc.gov/Public-Health-Surveillance/Weekly-Hospital-Respiratory-Admission-Levels-and-R/vdzy-6i9v)
+- [CDC historical Weekly Hospital Respiratory Data metrics by jurisdiction](https://data.cdc.gov/Public-Health-Surveillance/Weekly-Hospital-Respiratory-Data-HRD-Metrics-by-Ju/ua7e-t2fy)
 - [CDC wastewater viral activity](https://data.cdc.gov/Public-Health-Surveillance/CDC-Wastewater-Viral-Activity-Level-for-SARS-CoV-2/atcp-73re)
 - [EPA Air Quality System API](https://aqs.epa.gov/aqsweb/documents/data_api.html)
 - [NASA POWER Daily API](https://power.larc.nasa.gov/docs/services/api/temporal/daily/)
