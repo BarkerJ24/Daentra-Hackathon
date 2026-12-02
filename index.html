@@ -1,1 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7fb">
+  <title>Daentra | U.S. State Explorer</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #15263c;
+      --muted: #6d7c90;
+      --line: #e6ebf1;
+      --blue: #244a74;
+      --teal: #38a99b;
+      --canvas: #f5f7fb;
+      --white: #fff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--ink);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .topbar {
+      height: 72px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 clamp(20px, 5vw, 72px);
+      background: rgba(255,255,255,.9);
+      border-bottom: 1px solid var(--line);
+    }
+    .brand { display: flex; align-items: center; gap: 11px; font-size: 14px; font-weight: 800; letter-spacing: .13em; }
+    .brand-mark {
+      display: grid;
+      place-items: center;
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--blue);
+      color: white;
+      font-size: 16px;
+      letter-spacing: 0;
+    }
+    .demo-label { color: #697a8e; font-size: 11px; font-weight: 750; letter-spacing: .14em; }
+    main { width: min(1280px, calc(100% - 40px)); margin: 0 auto; padding: 54px 0 64px; }
+    .intro { max-width: 710px; margin-bottom: 30px; }
+    .eyebrow { color: #278b83; font-size: 11px; font-weight: 800; letter-spacing: .16em; text-transform: uppercase; }
+    h1 { margin: 12px 0 10px; font-size: clamp(34px, 5vw, 52px); line-height: 1.07; letter-spacing: -.045em; }
+    .intro p { max-width: 620px; margin: 0; color: var(--muted); font-size: 16px; line-height: 1.65; }
+    .explorer {
+      display: grid;
+      grid-template-columns: minmax(0, 1.75fr) minmax(280px, .78fr);
+      min-height: 570px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      background: var(--white);
+      box-shadow: 0 18px 55px rgba(22, 44, 71, .07);
+    }
+    .map-column { min-width: 0; padding: 28px 30px 20px; }
+    .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .panel-heading h2 { margin: 0; font-size: 14px; letter-spacing: .01em; }
+    .state-count { color: var(--muted); font-size: 12px; }
+    .map-wrap { min-height: 430px; display: grid; place-items: center; margin-top: 10px; }
+    #us-map { display: block; width: 100%; height: auto; max-height: 470px; overflow: visible; }
+    .state-shape {
+      fill: #e8eef4;
+      stroke: #fff;
+      stroke-width: 1.25px;
+      stroke-linejoin: round;
+      cursor: pointer;
+      transition: fill .15s ease, filter .15s ease;
+      outline: none;
+    }
+    .state-shape:hover, .state-shape:focus-visible { fill: #73c9bd; filter: drop-shadow(0 2px 2px rgba(17, 53, 75, .15)); }
+    .state-shape.selected { fill: var(--blue); }
+    .state-shape.selected:hover, .state-shape.selected:focus-visible { fill: #37658f; }
+    .map-help { margin: -4px 0 0; color: #8995a5; text-align: center; font-size: 12px; }
+    .detail-column {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 32px 28px 25px;
+      border-left: 1px solid var(--line);
+      background: #fbfcfe;
+    }
+    .detail-kicker { color: #278b83; font-size: 10px; font-weight: 800; letter-spacing: .15em; text-transform: uppercase; }
+    .detail-name { min-height: 90px; margin: 13px 0 8px; font-size: clamp(30px, 3.2vw, 40px); line-height: 1.05; letter-spacing: -.04em; }
+    .detail-capital { margin: 0; color: var(--muted); font-size: 14px; }
+    .detail-capital strong { color: var(--ink); font-weight: 650; }
+    .detail-rule { height: 1px; margin: 25px 0 22px; background: var(--line); }
+    .detail-summary { min-height: 96px; margin: 0; color: #53657a; font-size: 15px; line-height: 1.7; }
+    .detail-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 28px; }
+    .state-code { display: inline-flex; align-items: center; justify-content: center; min-width: 46px; height: 35px; padding: 0 10px; border-radius: 9px; background: #eaf0f6; color: var(--blue); font-size: 12px; font-weight: 800; letter-spacing: .08em; }
+    .select-prompt { color: #8995a5; font-size: 11px; }
+    .map-status { margin: 10px 0; color: #78879a; font-size: 13px; text-align: center; }
+    .map-status.error { color: #a13c46; }
+    .footer-note { margin-top: 16px; color: #8491a2; font-size: 11px; line-height: 1.5; }
+    @media (max-width: 850px) {
+      main { padding-top: 38px; }
+      .explorer { grid-template-columns: 1fr; }
+      .detail-column { min-height: 300px; border-top: 1px solid var(--line); border-left: 0; }
+      .map-wrap { min-height: 0; }
+      #us-map { max-height: none; }
+      .detail-name { min-height: 0; }
+      .detail-summary { min-height: 0; }
+    }
+    @media (max-width: 520px) {
+      .topbar { height: 62px; }
+      main { width: min(100% - 24px, 1280px); padding-top: 32px; }
+      .map-column { padding: 22px 14px 17px; }
+      .detail-column { padding: 25px 22px; }
+      .demo-label { font-size: 9px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">D</span><span>DAENTRA</span></div>
+    <div class="demo-label">INTERACTIVE PRODUCT DEMO</div>
+  </header>
 
+  <main>
+    <section class="intro" aria-labelledby="page-title">
+      <div class="eyebrow">United States · State explorer</div>
+      <h1 id="page-title">Explore the country, one state at a time.</h1>
+      <p>Select a state on the map to see its capital and a quick snapshot. This interactive view is designed to make geographic information easy to scan.</p>
+    </section>
+
+    <section class="explorer" aria-label="Interactive map and state summary">
+      <div class="map-column">
+        <div class="panel-heading">
+          <h2>U.S. states</h2>
+          <span class="state-count">50 states + Washington, D.C.</span>
+        </div>
+        <div class="map-wrap">
+          <svg id="us-map" viewBox="0 0 960 600" role="group" aria-label="Map of the United States"></svg>
+        </div>
+        <p id="map-status" class="map-status" role="status" aria-live="polite">Loading the map…</p>
+        <p class="map-help">Select any state to view its snapshot</p>
+      </div>
+      <aside class="detail-column" aria-live="polite" aria-atomic="true">
+        <div>
+          <div class="detail-kicker">State snapshot</div>
+          <h2 id="state-name" class="detail-name">Choose a state</h2>
+          <p id="state-capital" class="detail-capital">Click a state on the map to get started.</p>
+          <div class="detail-rule"></div>
+          <p id="state-summary" class="detail-summary">Explore all 50 states and Washington, D.C. Each selection includes a short overview and the state capital.</p>
+        </div>
+        <div class="detail-footer">
+          <span id="state-code" class="state-code">USA</span>
+          <span class="select-prompt">Click another state to compare</span>
+        </div>
+      </aside>
+    </section>
+    <p class="footer-note">State snapshots are general-interest descriptions for this product demo.</p>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
+  <script>
+    const stateInfo = {
+      "01": ["Alabama", "Montgomery", "Known for its civil rights history, Gulf Coast beaches, and a strong aerospace and manufacturing presence."],
+      "02": ["Alaska", "Juneau", "The largest state by area, Alaska is known for glaciers, vast wilderness, fishing, and energy resources."],
+      "04": ["Arizona", "Phoenix", "Arizona is home to the Grand Canyon, desert landscapes, fast-growing cities, and a major semiconductor industry."],
+      "05": ["Arkansas", "Little Rock", "The Natural State is known for the Ozarks, outdoor recreation, agriculture, and a growing logistics sector."],
+      "06": ["California", "Sacramento", "The most populous state, California combines global technology and entertainment industries with diverse landscapes and agriculture."],
+      "08": ["Colorado", "Denver", "Colorado is known for the Rocky Mountains, outdoor recreation, and a growing mix of technology and health industries."],
+      "09": ["Connecticut", "Hartford", "A small New England state with a strong insurance and finance sector, historic towns, and a long coastline."],
+      "10": ["Delaware", "Dover", "The first state to ratify the Constitution, Delaware is known for its corporate presence and Atlantic beaches."],
+      "11": ["Washington, D.C.", "Washington", "The nation's capital is a federal district with major museums, civic institutions, and policy organizations."],
+      "12": ["Florida", "Tallahassee", "Florida is known for its long coastline, tourism, agriculture, space activity, and rapidly growing communities."],
+      "13": ["Georgia", "Atlanta", "Georgia blends a major transportation and business hub in Atlanta with agricultural regions and a historic coastal city."],
+      "15": ["Hawaii", "Honolulu", "The island state is known for its Pacific location, distinctive ecosystems, tourism, and deep Native Hawaiian culture."],
+      "16": ["Idaho", "Boise", "Idaho is known for mountain scenery, outdoor recreation, agriculture, and a growing technology sector around Boise."],
+      "17": ["Illinois", "Springfield", "Illinois is anchored by Chicago, a major center for transportation, finance, manufacturing, and culture."],
+      "18": ["Indiana", "Indianapolis", "Indiana has a strong manufacturing and logistics base and is known for the Indianapolis 500."],
+      "19": ["Iowa", "Des Moines", "Iowa is a leading agricultural state, with strengths in food production, insurance, and renewable energy."],
+      "20": ["Kansas", "Topeka", "Kansas is known for agriculture, aviation manufacturing, and wide-open Great Plains landscapes."],
+      "21": ["Kentucky", "Frankfort", "Kentucky is known for horse racing, bourbon, manufacturing, and the Appalachian and Bluegrass regions."],
+      "22": ["Louisiana", "Baton Rouge", "Louisiana is shaped by the Mississippi River, energy and port industries, and distinctive food and music traditions."],
+      "23": ["Maine", "Augusta", "The northeasternmost state is known for its rocky coastline, forests, seafood, and outdoor recreation."],
+      "24": ["Maryland", "Annapolis", "Maryland surrounds the Chesapeake Bay and has major life sciences, federal research, and maritime communities."],
+      "25": ["Massachusetts", "Boston", "A center for higher education, health care, technology, and American history, Massachusetts is anchored by Boston."],
+      "26": ["Michigan", "Lansing", "Surrounded by the Great Lakes, Michigan is known for the auto industry, freshwater resources, and diverse cities."],
+      "27": ["Minnesota", "Saint Paul", "Minnesota is known for its lakes, health and medical technology companies, agriculture, and outdoor culture."],
+      "28": ["Mississippi", "Jackson", "Mississippi has a rich musical and civil rights history, along with agriculture and communities along the river and Gulf Coast."],
+      "29": ["Missouri", "Jefferson City", "Located near the center of the country, Missouri connects major river, rail, health care, and agricultural networks."],
+      "30": ["Montana", "Helena", "Montana is known for wide-open landscapes, ranching, outdoor recreation, and communities near the Rocky Mountains."],
+      "31": ["Nebraska", "Lincoln", "Nebraska is a major producer of agricultural products and a regional center for transportation and insurance."],
+      "32": ["Nevada", "Carson City", "Nevada combines the tourism centers of Las Vegas and Reno with mining, public lands, and fast-growing communities."],
+      "33": ["New Hampshire", "Concord", "New Hampshire is known for its mountains, forests, small communities, and four-season outdoor recreation."],
+      "34": ["New Jersey", "Trenton", "A densely connected state between New York and Philadelphia, New Jersey has strong pharmaceutical, logistics, and research sectors."],
+      "35": ["New Mexico", "Santa Fe", "New Mexico is known for high-desert landscapes, Indigenous and Hispanic cultures, scientific research, and energy."],
+      "36": ["New York", "Albany", "New York includes global finance and culture in New York City, as well as major agriculture and communities statewide."],
+      "37": ["North Carolina", "Raleigh", "North Carolina combines research and technology hubs, manufacturing, agriculture, mountains, and Atlantic beaches."],
+      "38": ["North Dakota", "Bismarck", "North Dakota is known for agriculture, energy production, and open Great Plains landscapes."],
+      "39": ["Ohio", "Columbus", "Ohio is a large Midwestern state with strengths in manufacturing, health care, logistics, and higher education."],
+      "40": ["Oklahoma", "Oklahoma City", "Oklahoma has strong energy and aerospace sectors and a landscape spanning plains, forests, and hills."],
+      "41": ["Oregon", "Salem", "Oregon is known for Pacific coastline, forests, agriculture, outdoor recreation, and technology around Portland."],
+      "42": ["Pennsylvania", "Harrisburg", "Pennsylvania pairs major cities with extensive rural areas and has deep roots in education, health care, and manufacturing."],
+      "44": ["Rhode Island", "Providence", "The smallest state has a long maritime history, a compact coastline, and a strong design and education community."],
+      "45": ["South Carolina", "Columbia", "South Carolina is known for its historic coastal cities, tourism, manufacturing, and growing communities."],
+      "46": ["South Dakota", "Pierre", "South Dakota is known for the Black Hills, agriculture, wide-open landscapes, and important Indigenous heritage."],
+      "47": ["Tennessee", "Nashville", "Tennessee is known for music centers in Nashville and Memphis, the Great Smoky Mountains, and manufacturing."],
+      "48": ["Texas", "Austin", "The second-largest state by area and population, Texas has major energy, technology, health, and agricultural sectors."],
+      "49": ["Utah", "Salt Lake City", "Utah is known for its national parks, mountain recreation, growing technology sector, and Salt Lake City region."],
+      "50": ["Vermont", "Montpelier", "Vermont is known for Green Mountain scenery, small communities, dairy farms, and seasonal tourism."],
+      "51": ["Virginia", "Richmond", "Virginia combines a major federal and technology corridor with historic communities, mountains, and Atlantic coastline."],
+      "53": ["Washington", "Olympia", "Washington is home to major technology and aerospace companies, Pacific coastline, forests, and mountain ranges."],
+      "54": ["West Virginia", "Charleston", "West Virginia is known for Appalachian landscapes, outdoor recreation, and a history shaped by energy and industry."],
+      "55": ["Wisconsin", "Madison", "Wisconsin is known for dairy and food production, freshwater resources, manufacturing, and university research."],
+      "56": ["Wyoming", "Cheyenne", "The least populous state is known for wide-open landscapes, energy, ranching, and Yellowstone and Grand Teton."]
+    };
+    const stateCodes = {
+      "01": "AL", "02": "AK", "04": "AZ", "05": "AR", "06": "CA", "08": "CO", "09": "CT", "10": "DE", "11": "DC",
+      "12": "FL", "13": "GA", "15": "HI", "16": "ID", "17": "IL", "18": "IN", "19": "IA", "20": "KS", "21": "KY",
+      "22": "LA", "23": "ME", "24": "MD", "25": "MA", "26": "MI", "27": "MN", "28": "MS", "29": "MO", "30": "MT",
+      "31": "NE", "32": "NV", "33": "NH", "34": "NJ", "35": "NM", "36": "NY", "37": "NC", "38": "ND", "39": "OH",
+      "40": "OK", "41": "OR", "42": "PA", "44": "RI", "45": "SC", "46": "SD", "47": "TN", "48": "TX", "49": "UT",
+      "50": "VT", "51": "VA", "53": "WA", "54": "WV", "55": "WI", "56": "WY"
+    };
+
+    const svg = d3.select("#us-map");
+    const status = document.getElementById("map-status");
+    const nameEl = document.getElementById("state-name");
+    const capitalEl = document.getElementById("state-capital");
+    const summaryEl = document.getElementById("state-summary");
+    const codeEl = document.getElementById("state-code");
+
+    function showState(id, path) {
+      const info = stateInfo[id];
+      if (!info) return;
+      svg.selectAll(".state-shape").classed("selected", false);
+      path.classed("selected", true);
+      nameEl.textContent = info[0];
+      capitalEl.innerHTML = "Capital: <strong></strong>";
+      capitalEl.querySelector("strong").textContent = info[1];
+      summaryEl.textContent = info[2];
+      codeEl.textContent = stateCodes[id] || id;
+    }
+
+    async function drawMap() {
+      try {
+        if (!window.d3 || !window.topojson) throw new Error("Map libraries could not be loaded.");
+        const response = await fetch("https://cdn.jsdelivr.net/npm/us-atlas@3/states-10m.json");
+        if (!response.ok) throw new Error("The map data could not be loaded.");
+        const us = await response.json();
+        const features = topojson.feature(us, us.objects.states);
+        const projection = d3.geoAlbersUsa().fitSize([920, 555], features);
+        const pathGenerator = d3.geoPath(projection);
+
+        svg.selectAll("path")
+          .data(features.features.filter(feature => stateInfo[String(feature.id).padStart(2, "0")]))
+          .join("path")
+          .attr("class", "state-shape")
+          .attr("d", pathGenerator)
+          .attr("tabindex", 0)
+          .attr("role", "button")
+          .attr("aria-label", feature => {
+            const info = stateInfo[String(feature.id).padStart(2, "0")];
+            return `${info[0]}, capital ${info[1]}`;
+          })
+          .on("click", function(event, feature) {
+            showState(String(feature.id).padStart(2, "0"), d3.select(this));
+          })
+          .on("keydown", function(event, feature) {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              showState(String(feature.id).padStart(2, "0"), d3.select(this));
+            }
+          });
+
+        status.textContent = "Map ready · 50 states and Washington, D.C.";
+      } catch (error) {
+        status.textContent = "The map could not load. Check your internet connection and refresh the page.";
+        status.classList.add("error");
+        console.error(error);
+      }
+    }
+
+    drawMap();
+  </script>
+</body>
+</html>
