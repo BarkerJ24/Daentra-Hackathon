@@ -194,6 +194,17 @@ def admissions_data(code: str, disease: str):
     return [d.isoformat() for d, _ in ordered], [v for _, v in ordered], rows, unit or "weekly admissions"
 
 
+def wastewater_disease(pathogen: str):
+    normalized = re.sub(r"[^a-z0-9]", "", pathogen.casefold())
+    if "sarscov2" in normalized or "covid19" in normalized:
+        return "COVID-19"
+    if "influenza" in normalized or normalized.startswith("flu"):
+        return "Influenza"
+    if "rsv" in normalized or "respiratorysyncytial" in normalized:
+        return "RSV"
+    return None
+
+
 def wastewater_series(code: str):
     # The active CDC WVAL feed uses state_territory, week_end, site_wval,
     # and pathogen_target; older drafts of this API expected a retired schema.
@@ -209,25 +220,31 @@ def wastewater_series(code: str):
             continue
         if rows:
             break
-    by_week = {}
+    by_disease_week = {disease: {} for disease in DISEASE_FIELDS}
     for row in rows:
         raw_state = str(row.get("state_territory", "")).strip()
-        pathogen = str(row.get("pathogen_target", "")).strip().casefold()
+        pathogen = str(row.get("pathogen_target", "")).strip()
         raw_date = row.get("week_end")
         val = number(row.get("site_wval"))
-        if (not raw_date or val is None
-                or raw_state.casefold() not in (code.casefold(), STATES[code][0].casefold())
-                or pathogen not in ("sars-cov-2", "sars cov 2", "covid-19")):
+        disease = wastewater_disease(pathogen)
+        if (not raw_date or val is None or disease is None
+                or raw_state.casefold() not in (code.casefold(), STATES[code][0].casefold())):
             continue
         try:
             week = date.fromisoformat(str(raw_date)[:10])
-            by_week.setdefault(week, []).append(val)
+            by_disease_week[disease].setdefault(week, []).append(val)
         except ValueError:
             pass
-    weekly = sorted((d, float(np.median(v))) for d, v in by_week.items())
-    if len(weekly) < 6:
-        return {}, "CDC wastewater coverage is not available for this state series."
-    return {d.isoformat(): v for d, v in weekly}, f"CDC WVAL · median of {len(weekly)} state weekly observations"
+    series, details = {}, {}
+    for disease, by_week in by_disease_week.items():
+        weekly = sorted((d, float(np.median(v))) for d, v in by_week.items())
+        if len(weekly) < 6:
+            series[disease] = {}
+            details[disease] = f"CDC WVAL coverage is not available for {disease} in this state series."
+        else:
+            series[disease] = {d.isoformat(): v for d, v in weekly}
+            details[disease] = f"CDC WVAL · median of {len(weekly)} {disease} state weekly observations"
+    return series, details
 
 
 def nasa_weather(code: str):
@@ -426,10 +443,13 @@ def forecast(request: ForecastRequest):
         weather_future = pool.submit(nasa_weather, code)
         aqs_future = pool.submit(air_quality, code)
         try:
-            wastewater, detail = ww_future.result()
-            statuses.append({"name":"CDC wastewater", "status":"available" if wastewater else "unavailable", "geography":STATES[code][0], "detail":detail})
+            wastewater_by_disease, wastewater_details = ww_future.result()
         except Exception as exc:
-            wastewater = {}; statuses.append({"name":"CDC wastewater", "status":"unavailable", "geography":STATES[code][0], "detail":str(exc)})
+            wastewater_by_disease = {name: {} for name in DISEASE_FIELDS}
+            wastewater_details = {name: str(exc) for name in DISEASE_FIELDS}
+        wastewater = wastewater_by_disease.get(request.disease, {})
+        wastewater_detail = wastewater_details.get(request.disease, "CDC wastewater coverage is unavailable.")
+        statuses.append({"name":"CDC wastewater", "status":"available" if wastewater else "unavailable", "geography":STATES[code][0], "detail":wastewater_detail})
         try:
             weather = weather_future.result()
             statuses.append({"name":"NASA POWER weather", "status":"available", "geography":f"{STATES[code][0]} representative point", "detail":"Weekly mean temperature and precipitation total; state centroid proxy."})
@@ -447,6 +467,10 @@ def forecast(request: ForecastRequest):
     horizons = [1,2,4]
     forecast_points = [{"weeks":h,"value":round(forecasts[h],3),"low":round(max(0,forecasts[h]-sigma[h]),3) if sigma[h] is not None else None,"high":round(forecasts[h]+sigma[h],3) if sigma[h] is not None else None} for h in horizons]
     wastewater_points = [{"week":k,"value":round(v,3)} for k,v in sorted(wastewater.items())[-52:]]
+    wastewater_by_disease_points = {
+        name: [{"week":k,"value":round(v,3)} for k,v in sorted(series.items())[-52:]]
+        for name, series in wastewater_by_disease.items()
+    }
     occupancy = {"available": False, "reason": "Enter current census and staffed beds, or upload weekly census and staffed-bed history."}
     if request.current_census is not None and request.current_beds is not None:
         occupancy = {"available":True,"reason":"Current occupancy only; upload weekly capacity history for a projection.","current_census":request.current_census,"staffed_beds":request.current_beds,"forecast":[]}
@@ -462,6 +486,7 @@ def forecast(request: ForecastRequest):
             occupancy = {"available":True,"reason":"Occupancy estimates use the uploaded weekly census trend and latest staffed-bed count.","current_census":latest_census,"staffed_beds":latest_beds,"forecast":horizon_values}
     return {"geography":geo_label,"state":STATES[code][0],"disease":request.disease,"unit":"hospital weekly admissions" if hospital_used else unit,
             "history":history,"current":round(current,3),"forecast":forecast_points,"wastewater":wastewater_points,
+            "wastewater_by_disease":wastewater_by_disease_points,
             "models":models,"selected_model":next((m["name"] for m in models if m["mae"]==min((x["mae"] for x in models if x["mae"] is not None),default=None)),"Admissions only"),
             "sources":statuses,"generated_at":datetime.utcnow().isoformat(timespec="seconds")+"Z",
             "occupancy":occupancy}
