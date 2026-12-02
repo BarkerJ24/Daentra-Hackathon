@@ -1,2 +1,2 @@
 # Daentra-Hackathon
-Daentra software product for hackathon december 2026
+Daentra software product for Hackathon December 2026
