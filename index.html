@@ -66,7 +66,7 @@
   <div class="upload-actions"><button type="button" id="template-download">Download CSV template</button><button type="button" id="sample-download">Download synthetic sample</button><label for="csv-file">Choose CSV export<input id="csv-file" type="file" accept=".csv,text/csv"></label></div>
   <div class="mapping-grid" id="mapping-grid"></div><div class="validation" id="validation">Choose a CSV to map columns and preview validation. Required: week, disease, admissions. Optional: origin ZIP, occupied beds/census, staffed beds.</div><div class="preview-table-wrap" id="preview-wrap" hidden></div>
   <form class="manual-row" id="manual-form"><div><label for="manual-week">Week starting</label><input id="manual-week" type="date" required></div><div><label for="manual-disease">Disease</label><select id="manual-disease"><option value="COVID-19">COVID-19</option><option value="Influenza">Influenza</option><option value="RSV">RSV</option></select></div><div><label for="manual-admissions">Admissions</label><input id="manual-admissions" type="number" min="0" required></div><button type="submit">Add week</button></form>
-  <div class="local-note">Template fields: <code>week_start,disease,admissions,origin_zip,occupied_medsurg_beds,staffed_medsurg_beds</code>. Include one row per week and disease; if you include ZIP rows, avoid adding duplicate all-ZIP totals for the same week and disease.</div>
+  <div class="local-note">Template fields: <code>week_start,disease,admissions,origin_zip,occupied_medsurg_beds,staffed_medsurg_beds</code>. Without a ZIP breakdown, include one row per week and disease. For a complete ZIP breakdown, use one <code>ALL</code> total row plus one row per ZIP; ZIP counts should sum to the <code>ALL</code> total. Blank ZIP means unknown, not total.</div>
 </div></dialog>
 
 <script>
@@ -119,9 +119,44 @@ const fields=[{key:"week_start",label:"Week starting",required:true},{key:"disea
 function normHeader(s){return String(s).toLowerCase().replace(/[^a-z0-9]/g,"");}
 function setupMappings(){const grid=$("mapping-grid");grid.innerHTML=fields.map(f=>`<div class="map-field"><label>${f.label}${f.required?" *":""}</label><select data-map="${f.key}"><option value="">${f.required?"Choose column":"Not included"}</option>${csvHeaders.map(h=>`<option value="${h}">${h}</option>`).join("")}</select></div>`).join("");for(const select of grid.querySelectorAll("select")){const f=fields.find(x=>x.key===select.dataset.map),matched=csvHeaders.find(h=>normHeader(h)===normHeader(f.key)||normHeader(h).includes(normHeader(f.key)));if(matched)select.value=matched;select.addEventListener("change",validateUpload);}validateUpload();}
 function selectedMap(){return Object.fromEntries([...document.querySelectorAll("[data-map]")].map(s=>[s.dataset.map,s.value]));}
-function validateUpload(){if(!csvRows.length)return;const map=selectedMap(),errors=[],warnings=[],seen=new Set(),weeks=new Set(),valid=[];for(let i=0;i<csvRows.length;i++){const raw=csvRows[i],v=Object.fromEntries(fields.map(f=>[f.key,map[f.key]?raw[csvHeaders.indexOf(map[f.key])]||"":""]));if(!v.week_start||!v.disease||v.admissions===""){errors.push(`Row ${i+2}: missing required week, disease, or admissions.`);continue;}const date=new Date(v.week_start);if(Number.isNaN(date.getTime())){errors.push(`Row ${i+2}: invalid week date.`);continue;}const d=v.disease.toLowerCase();if(!/(covid|influenza|\bflu\b|rsv)/.test(d)){errors.push(`Row ${i+2}: unsupported disease “${v.disease}”.`);continue;}const count=Number(v.admissions);if(!Number.isInteger(count)||count<0){errors.push(`Row ${i+2}: admissions must be a non-negative whole number.`);continue;}const diseaseName=/rsv/.test(d)?"RSV":/(flu|influenza)/.test(d)?"Influenza":"COVID-19",zip=(v.origin_zip||"").trim(),key=`${v.week_start}|${diseaseName}|${zip}`;if(seen.has(key))errors.push(`Row ${i+2}: duplicate week, disease, and ZIP combination.`);seen.add(key);weeks.add(v.week_start);valid.push({week:v.week_start,disease:diseaseName,admissions:count,zip,census:v.occupied_medsurg_beds,beds:v.staffed_medsurg_beds});}
-  if(weeks.size<52)warnings.push(`Only ${weeks.size} distinct weeks found. At least 52 weeks are recommended for seasonal context.`);const hasZip=Boolean(map.origin_zip);if(hasZip&&valid.some(r=>!r.zip))warnings.push("Some patient-origin ZIP values are blank; those admissions will be grouped as unknown.");if(!map.occupied_medsurg_beds||!valid.some(r=>r.census!==""))warnings.push("No weekly census mapped. Occupancy projection requires census and staffed-bed data.");if(!map.staffed_medsurg_beds||!valid.some(r=>r.beds!==""))warnings.push("No weekly staffed-bed data mapped. Enter a current staffed-bed count in the dashboard for a latest-capacity view.");
-  let msg=`${valid.length} valid row(s) across ${weeks.size} week(s).`;if(warnings.length)msg+=`\nWarnings: ${warnings.join(" ")}`;if(errors.length)msg+=`\nErrors: ${errors.slice(0,5).join(" ")}${errors.length>5?` Plus ${errors.length-5} more.`:""}`;const box=$("validation");box.textContent=msg;box.className=`validation ${errors.length?"error":warnings.length?"warn":""}`;const shown=valid.slice(0,8);$("preview-wrap").hidden=!shown.length;$("preview-wrap").innerHTML=shown.length?`<table class="preview-table"><thead><tr><th>Week</th><th>Disease</th><th>Admissions</th><th>Origin ZIP</th><th>Census</th><th>Staffed beds</th></tr></thead><tbody>${shown.map(r=>`<tr><td>${r.week}</td><td>${r.disease}</td><td>${r.admissions}</td><td>${r.zip||"—"}</td><td>${r.census||"—"}</td><td>${r.beds||"—"}</td></tr>`).join("")}</tbody></table>`:"";
+function validateUpload(){
+  if(!csvRows.length)return;
+  const map=selectedMap(),errors=[],warnings=[],seen=new Set(),weeks=new Set(),valid=[],byDisease=new Map(),byWeekDisease=new Map();
+  for(let i=0;i<csvRows.length;i++){
+    const raw=csvRows[i],v=Object.fromEntries(fields.map(f=>[f.key,map[f.key]?raw[csvHeaders.indexOf(map[f.key])]||"":""]));
+    if(!v.week_start||!v.disease||v.admissions===""){errors.push(`Row ${i+2}: missing required week, disease, or admissions.`);continue;}
+    const date=new Date(v.week_start);
+    if(Number.isNaN(date.getTime())){errors.push(`Row ${i+2}: invalid week date.`);continue;}
+    const week=date.toISOString().slice(0,10),d=v.disease.toLowerCase();
+    if(!/(covid|influenza|\bflu\b|rsv)/.test(d)){errors.push(`Row ${i+2}: unsupported disease “${v.disease}”.`);continue;}
+    const count=Number(v.admissions);
+    if(!Number.isInteger(count)||count<0){errors.push(`Row ${i+2}: admissions must be a non-negative whole number.`);continue;}
+    const diseaseName=/rsv/.test(d)?"RSV":/(flu|influenza)/.test(d)?"Influenza":"COVID-19",zip=(v.origin_zip||"").trim().toUpperCase(),isTotal=/^(ALL|TOTAL|ALL ZIPS?|ALL ZIP CODES)$/.test(zip),key=`${week}|${diseaseName}|${zip}`;
+    if(seen.has(key))errors.push(`Row ${i+2}: duplicate week, disease, and ZIP combination${isTotal?" (duplicate ALL total)":""}.`);
+    seen.add(key);weeks.add(week);valid.push({week,disease:diseaseName,admissions:count,zip,census:v.occupied_medsurg_beds,beds:v.staffed_medsurg_beds,isTotal});
+    if(!byDisease.has(diseaseName))byDisease.set(diseaseName,new Set());byDisease.get(diseaseName).add(week);
+    const groupKey=`${week}|${diseaseName}`;if(!byWeekDisease.has(groupKey))byWeekDisease.set(groupKey,[]);byWeekDisease.get(groupKey).push({zip,count,isTotal});
+  }
+  for(const [diseaseName,diseaseWeeks] of byDisease){
+    const dates=[...diseaseWeeks].sort();
+    if(dates.length<52)warnings.push(`${diseaseName}: only ${dates.length} distinct weeks; at least 52 are recommended for seasonal context.`);
+    const known=new Set(dates),missing=[];let cursor=new Date(`${dates[0]}T00:00:00Z`),end=new Date(`${dates.at(-1)}T00:00:00Z`);
+    while(cursor<end){cursor.setUTCDate(cursor.getUTCDate()+7);const expected=cursor.toISOString().slice(0,10);if(cursor<end&&!known.has(expected))missing.push(expected);}
+    if(missing.length)warnings.push(`${diseaseName}: missing ${missing.length} week(s): ${missing.slice(0,5).join(", ")}${missing.length>5?", …":""}.`);
+    if(dates.some(w=>new Date(`${w}T00:00:00Z`).getUTCDay()!==new Date(`${dates[0]}T00:00:00Z`).getUTCDay()))warnings.push(`${diseaseName}: week-start dates do not use a consistent weekday.`);
+  }
+  if(map.origin_zip){
+    for(const [groupKey,rows] of byWeekDisease){
+      const zipRows=rows.filter(r=>r.zip&&!r.isTotal),totals=rows.filter(r=>r.isTotal),unknown=rows.some(r=>!r.zip);
+      if(unknown)warnings.push(`${groupKey.replace("|"," · ")}: blank ZIP rows are unknown-origin counts and are excluded from the ZIP subtotal.`);
+      if(zipRows.length&&!totals.length)warnings.push(`${groupKey.replace("|"," · ")}: ZIP rows have no ALL total, so breakdown completeness cannot be checked.`);
+      if(totals.length&&zipRows.length){const sum=zipRows.reduce((n,r)=>n+r.count,0),total=totals[0].count;if(sum!==total)warnings.push(`${groupKey.replace("|"," · ")}: ZIP rows sum to ${sum}, but the ALL total is ${total}.`);}
+    }
+  }
+  if(!map.occupied_medsurg_beds||!valid.some(r=>r.census!==""))warnings.push("No weekly census mapped. Occupancy projection requires census and staffed-bed data.");
+  if(!map.staffed_medsurg_beds||!valid.some(r=>r.beds!==""))warnings.push("No weekly staffed-bed data mapped. Enter a current staffed-bed count in the dashboard for a latest-capacity view.");
+  let msg=`${valid.length} valid row(s) across ${weeks.size} week(s).`;if(warnings.length)msg+=`\nWarnings: ${warnings.join(" ")}`;if(errors.length)msg+=`\nErrors: ${errors.slice(0,5).join(" ")}${errors.length>5?` Plus ${errors.length-5} more.`:""}`;
+  const box=$("validation");box.textContent=msg;box.className=`validation ${errors.length?"error":warnings.length?"warn":""}`;const shown=valid.slice(0,8);$("preview-wrap").hidden=!shown.length;$("preview-wrap").innerHTML=shown.length?`<table class="preview-table"><thead><tr><th>Week</th><th>Disease</th><th>Admissions</th><th>Origin ZIP</th><th>Census</th><th>Staffed beds</th></tr></thead><tbody>${shown.map(r=>`<tr><td>${r.week}</td><td>${r.disease}</td><td>${r.admissions}</td><td>${r.zip||"—"}</td><td>${r.census||"—"}</td><td>${r.beds||"—"}</td></tr>`).join("")}</tbody></table>`:"";
 }
 function setCsv(text){const parsed=parseCsv(text);if(parsed.length<2){$("validation").textContent="CSV needs a header row and at least one data row.";$("validation").className="validation error";return;}csvHeaders=parsed[0].map(x=>x.trim());csvRows=parsed.slice(1);setupMappings();}
 const template="week_start,disease,admissions,origin_zip,occupied_medsurg_beds,staffed_medsurg_beds\n";

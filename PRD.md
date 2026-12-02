@@ -40,7 +40,7 @@ Hospitals may export similar summaries with different column names. The import f
 
 1. Offer a downloadable CSV template.
 2. Let a planner map exported columns to the app’s standard fields.
-3. Preview the interpreted rows and flag missing weeks, duplicate records, invalid disease labels, negative counts, and incomplete ZIP breakdowns.
+3. Preview the interpreted rows and flag missing weeks per disease, duplicate week/disease/ZIP records (including duplicate totals), invalid disease labels, negative counts, and incomplete ZIP breakdowns. If ZIP counts are supplied, use one `ALL` row as the weekly total and compare it with the sum of ZIP rows; warn when the total is absent or the counts do not reconcile. A blank ZIP means unknown origin, not the total.
 4. Accept aggregate historical weekly respiratory admissions by disease, with optional patient-origin ZIP counts to describe the hospital’s catchment and estimate its share of regional demand.
 5. Accept optional weekly occupied med-surg beds (census) and weekly staffed med-surg bed counts. Weekly capacity may change over time.
 6. Provide an on-screen form for a few manually entered weeks and a current staffed-bed count when that value is missing from the CSV.
