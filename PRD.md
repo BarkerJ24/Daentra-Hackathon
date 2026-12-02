@@ -32,7 +32,7 @@ Avoiding unnecessary staffing and capacity costs is an intended benefit. The pro
 - Resolve each dataset independently and report the actual geography, source date, and distance or coverage status where applicable.
 - Use wastewater site service-area coverage when available. A nearby site must not be presented as covering a ZIP unless its service area supports that match.
 - Show hospital admissions at the state or jurisdiction level that contains the ZIP. Never substitute a neighboring state’s series.
-- If a source has no usable coverage, explain that instead of inventing a match. The preview uses fictional mappings and values only.
+- If a source has no usable coverage, explain that instead of inventing a match. The live prototype resolves ZIP codes to their containing state and reports the geography available from each public source. Source coverage can still be absent or incomplete.
 
 ## Hospital data workflow
 
@@ -64,7 +64,7 @@ Show declining occupancy as a trend for resource-planning context, but do not cr
 
 ## MVP scope
 
-- Synthetic-data preview with clear labels and an illustrative Utah-first workflow.
+- Live-data prototype with clear source labels and a Utah-first workflow.
 - One hospital’s med-surg unit per forecast.
 - U.S. ZIP/state search concept with per-source geography labels.
 - 1-, 2-, and 4-week forecasts for COVID-19, influenza, and RSV.
