@@ -93,6 +93,7 @@ Show declining occupancy as a trend for resource-planning context, but do not cr
 ## Data sources
 
 - [CDC Weekly Hospital Respiratory Admissions by Jurisdiction](https://data.cdc.gov/Public-Health-Surveillance/Weekly-Hospital-Respiratory-Admission-Levels-and-R/vdzy-6i9v)
+- [CDC historical Weekly Hospital Respiratory Data metrics by jurisdiction](https://data.cdc.gov/Public-Health-Surveillance/Weekly-Hospital-Respiratory-Data-HRD-Metrics-by-Ju/ua7e-t2fy)
 - [CDC wastewater viral activity](https://data.cdc.gov/Public-Health-Surveillance/CDC-Wastewater-Viral-Activity-Level-for-SARS-CoV-2/atcp-73re)
 - [EPA Air Quality System API](https://aqs.epa.gov/aqsweb/documents/data_api.html)
 - [NASA POWER Daily API](https://power.larc.nasa.gov/docs/services/api/temporal/daily/)

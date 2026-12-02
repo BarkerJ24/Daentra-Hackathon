@@ -20,10 +20,15 @@ EPA AQS requires a free API key and email address. Set `AQS_EMAIL` and `AQS_API_
 ## What it does
 
 - Resolves a U.S. state or ZIP to its state jurisdiction. Admissions and other sources retain their actual source geography.
-- Loads CDC weekly hospital admissions and CDC state wastewater observations, plus weekly NASA POWER temperature and precipitation at a representative state point.
+- Loads CDC historical weekly hospital admissions (`ua7e-t2fy`) and CDC state wastewater observations, plus weekly NASA POWER temperature and precipitation at a representative state point.
 - Trains nested ridge regression models and compares them using recent time-ordered held-out predictions. Forecast horizons are 1, 2, and 4 weeks; intervals use held-out absolute errors.
 - Shows source status and geography. Missing data and unavailable sources are reported instead of filled with demo values.
 - Allows aggregate hospital CSV rows to be mapped and submitted explicitly to forecast the selected disease from that hospital's own history. At least 52 weekly rows are required to use an uploaded series. Uploaded rows are processed in memory and are not persisted.
+
+## Data sources
+
+- [CDC Weekly Hospital Respiratory Data metrics by jurisdiction (`ua7e-t2fy`)](https://data.cdc.gov/Public-Health-Surveillance/Weekly-Hospital-Respiratory-Data-HRD-Metrics-by-Ju/ua7e-t2fy)
+- [CDC current-season admissions levels and rates (`vdzy-6i9v`)](https://data.cdc.gov/Public-Health-Surveillance/Weekly-Hospital-Respiratory-Admission-Levels-and-R/vdzy-6i9v)
 
 ## Limitations
 

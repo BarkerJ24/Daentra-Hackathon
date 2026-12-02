@@ -52,9 +52,9 @@ ALIASES = {name.lower(): code for code, (name, *_coords) in STATES.items()}
 ALIASES.update({code.lower(): code for code in STATES})
 ALIASES.update({"utah": "UT", "washington dc": "DC", "district of columbia": "DC"})
 DISEASE_FIELDS = {
-    "COVID-19": ("covid_19_admissions_per_100k", "covid19_admissions_per_100k", "covid_19_admissions"),
-    "Influenza": ("influenza_admissions_per_100k", "flu_admissions_per_100k", "influenza_admissions"),
-    "RSV": ("rsv_admissions_per_100k", "respiratory_syncytial_virus_admissions_per_100k", "rsv_admissions"),
+    "COVID-19": ("totalconfc19newadmper100k", "totalconfc19newadm", "covid_19_admissions_per_100k", "covid19_admissions_per_100k", "covid_19_admissions"),
+    "Influenza": ("totalconfflunewadmper100k", "totalconfflunewadm", "influenza_admissions_per_100k", "flu_admissions_per_100k", "influenza_admissions"),
+    "RSV": ("totalconfrsvnewadmper100k", "totalconfrsvnewadm", "rsv_admissions_per_100k", "respiratory_syncytial_virus_admissions_per_100k", "rsv_admissions"),
 }
 CACHE: dict[str, tuple[float, object]] = {}
 CACHE_LOCK = threading.Lock()
@@ -93,6 +93,16 @@ def state_for(token: str) -> tuple[str, str]:
 
 
 def records_for_state(dataset: str, code: str):
+    if dataset in ("ua7e-t2fy", "vdzy-6i9v"):
+        url = f"{CDC}/{dataset}.json?" + urlencode({"$limit": 50000, "$where": f"upper(jurisdiction)='{STATES[code][0].upper()}'"})
+        try:
+            rows = get_json(url)
+            if rows:
+                return rows
+        except Exception:
+            pass
+        rows = get_json(f"{CDC}/{dataset}.json?" + urlencode({"$limit": 50000}))
+        return [r for r in rows if str(r.get("jurisdiction", "")).strip().casefold() == STATES[code][0].casefold()]
     url = f"{CDC}/{dataset}.json?" + urlencode({"$limit": 50000, "$where": f"upper(state)='{code}' OR upper(jurisdiction)='{code}'"})
     try:
         rows = get_json(url)
@@ -132,16 +142,27 @@ def asof(mapping, iso_week, max_days=21):
 
 
 def admissions_data(code: str, disease: str):
-    rows = records_for_state("vdzy-6i9v", code)
+    # ua7e-t2fy is CDC's current long-history release. vdzy-6i9v contains
+    # only the newer admission-level series, which is too short for seasonal lags.
+    rows = records_for_state("ua7e-t2fy", code)
     if not rows:
         raise ValueError("CDC returned no admissions rows for this jurisdiction.")
     candidates = DISEASE_FIELDS[disease]
-    unit = "admissions per 100,000" if any(key in rows[0] for key in candidates[:2]) else "weekly admissions"
+    rate_fields = [key for key in candidates if "per100k" in key]
+    count_fields = [key for key in candidates if "per100k" not in key]
+    count_for_field = lambda field: sum(number(row.get(field)) is not None for row in rows)
+    value_field = next((field for field in rate_fields if count_for_field(field) >= 12), None)
+    if value_field is None:
+        value_field = next((field for field in count_fields if count_for_field(field) >= 12), None)
+    if value_field is None:
+        available_fields = ", ".join(sorted(rows[0].keys()))
+        raise ValueError(f"CDC's ua7e-t2fy response had no usable {disease} series for {STATES[code][0]}. Fields returned: {available_fields}")
+    unit = "admissions per 100,000" if "per100k" in value_field else "weekly admissions"
     dates = []
     values = []
     for row in rows:
-        raw_date = next((row.get(k) for k in ("week_end_date", "week_ending", "date", "week_start_date") if row.get(k)), None)
-        raw_value = next((row.get(k) for k in candidates if row.get(k) not in (None, "")), None)
+        raw_date = next((row.get(k) for k in ("weekendingdate", "week_end_date", "week_ending", "date", "week_start_date") if row.get(k)), None)
+        raw_value = row.get(value_field)
         val = number(raw_value)
         if not raw_date or val is None:
             continue
@@ -152,8 +173,9 @@ def admissions_data(code: str, disease: str):
             continue
     ordered = sorted(zip(dates, values))
     if len(ordered) < 12:
-        raise ValueError("CDC admissions data did not include a usable series for this disease and jurisdiction.")
-    return [d.isoformat() for d, _ in ordered], [v for _, v in ordered], rows, unit
+        available_fields = ", ".join(sorted(rows[0].keys()))
+        raise ValueError(f"CDC's ua7e-t2fy response had no usable {disease} series for {STATES[code][0]}. Fields returned: {available_fields}")
+    return [d.isoformat() for d, _ in ordered], [v for _, v in ordered], rows, unit or "weekly admissions"
 
 
 def wastewater_series(code: str):
