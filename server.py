@@ -56,6 +56,7 @@ DISEASE_FIELDS = {
     "Influenza": ("totalconfflunewadmper100k", "totalconfflunewadm", "influenza_admissions_per_100k", "flu_admissions_per_100k", "influenza_admissions"),
     "RSV": ("totalconfrsvnewadmper100k", "totalconfrsvnewadm", "rsv_admissions_per_100k", "respiratory_syncytial_virus_admissions_per_100k", "rsv_admissions"),
 }
+ADMISSIONS_DELAY_WEEKS = 2
 CACHE: dict[str, tuple[float, object]] = {}
 CACHE_LOCK = threading.Lock()
 CACHE_SECONDS = int(os.getenv("DATA_CACHE_SECONDS", "21600"))
@@ -263,7 +264,10 @@ def nasa_weather(code: str):
             continue
         d = datetime.strptime(key, "%Y%m%d").date()
         monday = d - timedelta(days=d.weekday())
-        weekly.setdefault(monday.isoformat(), []).append((temp, rain))
+        # A weekly aggregate is only available after its last day. Key it by
+        # Sunday so an origin earlier that week cannot consume future weather.
+        week_end = monday + timedelta(days=6)
+        weekly.setdefault(week_end.isoformat(), []).append((temp, rain))
     return {k: [float(np.mean([x[0] for x in v])), float(np.sum([x[1] for x in v]))] for k, v in weekly.items()}
 
 
@@ -308,9 +312,12 @@ def feature_matrix(dates, values, wastewater, weather, air_quality_data, include
     for i in range(26, len(values)):
         d = date.fromisoformat(dates[i])
         doy = d.timetuple().tm_yday
-        row = [1.0, *[values[i-lag] for lag in (1, 2, 4, 13)], math.sin(2*math.pi*doy/365.25), math.cos(2*math.pi*doy/365.25)]
+        row = [1.0, *[values[i-ADMISSIONS_DELAY_WEEKS-lag] for lag in (1, 2, 4, 13)], math.sin(2*math.pi*doy/365.25), math.cos(2*math.pi*doy/365.25)]
         if "wastewater" in included:
-            row.append(asof(wastewater, dates[i]))
+            # Allow a two-week release delay so the completed observation
+            # week was available at this historical forecast origin.
+            ww_cutoff = (d-timedelta(days=14)).isoformat()
+            row.append(asof(wastewater, ww_cutoff))
         if "weather" in included:
             wx = asof(weather, dates[i])
             row.extend(wx if wx else (np.nan, np.nan))
@@ -321,18 +328,38 @@ def feature_matrix(dates, values, wastewater, weather, air_quality_data, include
     return np.asarray(xrows, dtype=float)
 
 
-def fit_predict(train_x, train_y, test_x):
+def fit_predict(train_x, train_y, test_x, alpha=1.0):
+    """Fit ridge regression; fit preprocessing on training rows only."""
     means = np.nanmean(train_x[:, 1:], axis=0)
     means = np.where(np.isfinite(means), means, 0)
     tx, vx = train_x.copy(), test_x.copy()
     tx[:, 1:] = np.where(np.isfinite(tx[:, 1:]), tx[:, 1:], means)
     vx[:, 1:] = np.where(np.isfinite(vx[:, 1:]), vx[:, 1:], means)
+    center = np.mean(tx[:, 1:], axis=0)
     scale = np.std(tx[:, 1:], axis=0); scale[scale < 1e-8] = 1
-    tx[:, 1:] = (tx[:, 1:] - np.mean(tx[:, 1:], axis=0)) / scale
-    vx[:, 1:] = (vx[:, 1:] - np.mean(tx[:, 1:], axis=0)) / scale
-    penalty = np.eye(tx.shape[1]) * 1.0; penalty[0, 0] = 0
+    tx[:, 1:] = (tx[:, 1:] - center) / scale
+    vx[:, 1:] = (vx[:, 1:] - center) / scale
+    penalty = np.eye(tx.shape[1]) * alpha; penalty[0, 0] = 0
     beta = np.linalg.solve(tx.T @ tx + penalty, tx.T @ train_y)
     return np.maximum(0, vx @ beta)
+
+
+def admissions_baseline_prediction(dates, values, origin_index, horizon, method):
+    """Predict from admissions values that clear the historical release lag."""
+    available_index = origin_index-ADMISSIONS_DELAY_WEEKS
+    if available_index < 3:
+        return None
+    if method == "Persistence baseline":
+        return float(values[available_index])
+    if method == "Admissions 4-week average":
+        return float(np.mean(values[available_index-3:available_index+1]))
+    if method == "Seasonal naive (52-week)":
+        target_week = date.fromisoformat(dates[origin_index])+timedelta(weeks=horizon)
+        seasonal_week = (target_week-timedelta(weeks=52)).isoformat()
+        available_dates = {week: i for i, week in enumerate(dates)}
+        seasonal_index = available_dates.get(seasonal_week)
+        return float(values[seasonal_index]) if seasonal_index is not None else None
+    raise ValueError(f"Unknown admissions baseline: {method}")
 
 
 def model_run(dates, values, wastewater, weather, air_quality_data):
@@ -350,48 +377,133 @@ def model_run(dates, values, wastewater, weather, air_quality_data):
             continue
         matrix = feature_matrix(dates, values, wastewater, weather, air_quality_data, features)
         horizon_scores, horizon_forecasts, horizon_errors = {}, {}, {}
+        selection_scores, selection_errors = {}, {}
+        selected_alpha_by_horizon = {}
         current_x = matrix[-1:]
         for horizon in (1, 2, 4):
-            # Each target is aligned to information available at the forecast origin.
-            usable = len(matrix) - horizon
+            # Matrix row i is the forecast origin; the target is origin + horizon.
+            usable = len(matrix) - horizon - ADMISSIONS_DELAY_WEEKS
             if usable < 15:
                 horizon_scores[horizon] = None
                 continue
             x = matrix[:usable]
             y = np.asarray(values[26+horizon:26+horizon+usable], dtype=float)
-            holdout_start = max(15, usable - 20)
+            selection_start = max(15, usable - 24)
+            holdout_start = max(15, usable - 12)
+            selection_indices = list(range(selection_start, holdout_start))
             validation_indices = list(range(holdout_start, usable))
             if common_air_quality_origins is not None:
+                selection_indices = [i for i in selection_indices if i in common_air_quality_origins]
                 validation_indices = [i for i in validation_indices if i in common_air_quality_origins]
             if "air_quality" in features and len(validation_indices) < 6:
                 horizon_scores[horizon] = None
                 continue
-            errors = []
-            for i in validation_indices:
-                pred = fit_predict(x[:i], y[:i], x[i:i+1])[0]
-                errors.append(abs(float(y[i] - pred)))
-            point = float(fit_predict(x, y, current_x)[0])
+            tuning_start = max(15, usable-36)
+            tuning_indices = list(range(tuning_start, selection_start))
+            if common_air_quality_origins is not None:
+                tuning_indices = [i for i in tuning_indices if i in common_air_quality_origins]
+
+            def score_origins(indices, alpha):
+                errors = []
+                for i in indices:
+                    # Each target and its reporting lag must be observable.
+                    train_end = i - horizon - ADMISSIONS_DELAY_WEEKS + 1
+                    if train_end < 15:
+                        continue
+                    pred = fit_predict(x[:train_end], y[:train_end], x[i:i+1], alpha=alpha)[0]
+                    errors.append(abs(float(y[i] - pred)))
+                return errors
+            alpha_scores = {}
+            for alpha in (0.1, 1.0, 10.0, 100.0):
+                tuned_errors = score_origins(tuning_indices, alpha)
+                if tuned_errors:
+                    alpha_scores[alpha] = float(np.mean(tuned_errors))
+            selected_alpha = min(alpha_scores, key=alpha_scores.get) if alpha_scores else 1.0
+            selected_alpha_by_horizon[horizon] = selected_alpha
+            dev_errors = score_origins(selection_indices, selected_alpha)
+            selection_errors[horizon] = dev_errors
+            selection_scores[horizon] = round(float(np.mean(dev_errors)), 2) if dev_errors else None
+            errors = score_origins(validation_indices, selected_alpha)
+            point = float(fit_predict(x, y, current_x, alpha=selected_alpha)[0])
             horizon_forecasts[horizon] = point
             horizon_errors[horizon] = errors
             horizon_scores[horizon] = round(float(np.mean(errors)), 2) if errors else None
         score_values = [v for v in horizon_scores.values() if v is not None]
         mae = float(np.mean(score_values)) if score_values else None
+        selection_values = [v for v in selection_scores.values() if v is not None]
         output.append({"name": label, "features": [feature_labels[name] for name in features], "mae": round(mae, 2) if mae is not None else None,
+                       "selection_mae": float(np.mean(selection_values)) if selection_values else None,
                        "mae_by_horizon": horizon_scores, "n": min((len(e) for e in horizon_errors.values()), default=0),
-                       "forecast": horizon_forecasts, "residuals": horizon_errors})
-    # Use the best nested model by rolling MAE, with the baseline as a fallback.
-    eligible = [m for m in output if m["mae"] is not None]
-    chosen = min(eligible, key=lambda m: m["mae"]) if eligible else output[0]
+                       "selected_alpha_by_horizon": selected_alpha_by_horizon,
+                       "forecast": horizon_forecasts, "residuals": horizon_errors,
+                       "selection_residuals": selection_errors})
+    baseline_output = []
+    for method in ("Persistence baseline", "Admissions 4-week average", "Seasonal naive (52-week)"):
+        horizon_scores, horizon_forecasts, horizon_errors = {}, {}, {}
+        selection_scores, selection_errors = {}, {}
+        complete_holdout = True
+        for horizon in (1, 2, 4):
+            usable = len(dates)-26-horizon-ADMISSIONS_DELAY_WEEKS
+            if usable < 15:
+                continue
+            selection_start = max(15, usable-24)
+            holdout_start = max(15, usable-12)
+            selection_indices = list(range(selection_start, holdout_start))
+            validation_indices = list(range(holdout_start, usable))
+            if common_air_quality_origins is not None:
+                selection_indices = [i for i in selection_indices if i in common_air_quality_origins]
+                validation_indices = [i for i in validation_indices if i in common_air_quality_origins]
+
+            def baseline_errors(indices):
+                scored = []
+                for i in indices:
+                    origin_index = 26+i
+                    actual = float(values[origin_index+horizon])
+                    prediction = admissions_baseline_prediction(dates, values, origin_index, horizon, method)
+                    if prediction is not None:
+                        scored.append((actual, prediction))
+                return [abs(actual-prediction) for actual, prediction in scored]
+
+            dev_errors = baseline_errors(selection_indices)
+            errors = baseline_errors(validation_indices)
+            selection_errors[horizon] = dev_errors
+            selection_scores[horizon] = float(np.mean(dev_errors)) if dev_errors else None
+            horizon_errors[horizon] = errors
+            horizon_scores[horizon] = round(float(np.mean(errors)), 2) if errors else None
+            if len(dev_errors) != len(selection_indices) or len(errors) != len(validation_indices):
+                complete_holdout = False
+            current = admissions_baseline_prediction(dates, values, len(values)-1, horizon, method)
+            if current is not None:
+                horizon_forecasts[horizon] = current
+            else:
+                complete_holdout = False
+        if not complete_holdout or set(horizon_forecasts) != {1, 2, 4}:
+            continue
+        valid_scores = [v for v in horizon_scores.values() if v is not None]
+        selection_values = [v for v in selection_scores.values() if v is not None]
+        baseline_output.append({"name": method, "features": [],
+                                "mae": round(float(np.mean(valid_scores)), 2) if valid_scores else None,
+                                "selection_mae": float(np.mean(selection_values)) if selection_values else None,
+                                "mae_by_horizon": horizon_scores,
+                                "n": min((len(e) for e in horizon_errors.values()), default=0),
+                                "forecast": horizon_forecasts,
+                                "residuals": horizon_errors,
+                                "selection_residuals": selection_errors})
+    output = baseline_output+output
+    # Feature selection uses development weeks only; final holdout metrics are
+    # reserved for reporting and never choose the forecast model.
+    eligible = [m for m in output if m.get("selection_mae") is not None]
+    chosen = min(eligible, key=lambda m: m["selection_mae"]) if eligible else output[0]
     # Fit the selected feature model using training data and make direct horizon estimates.
     # The lags and seasonal terms provide a stable forecast; residual quantiles form the interval.
     base = values[-1]
     recent = values[-min(8, len(values)):]
     slope = (recent[-1] - recent[0]) / max(1, len(recent)-1)
     forecasts = chosen.get("forecast") or {h: max(0, float(base + slope * h * 0.55)) for h in (1, 2, 4)}
-    residuals = chosen["residuals"]
-    sigma = {h: float(np.quantile(chosen["residuals"].get(h, []), .8)) if chosen["residuals"].get(h) else None for h in (1,2,4)}
+    sigma = {h: float(np.quantile(chosen["selection_residuals"].get(h, []), .8)) if chosen["selection_residuals"].get(h) else None for h in (1,2,4)}
     for m in output:
         m.pop("residuals", None)
+        m.pop("selection_residuals", None)
     return forecasts, sigma, output
 
 
@@ -511,7 +623,7 @@ def forecast(request: ForecastRequest):
     return {"geography":geo_label,"state":STATES[code][0],"disease":request.disease,"unit":"hospital weekly admissions" if hospital_used else unit,
             "history":history,"current":round(current,3),"forecast":forecast_points,"wastewater":wastewater_points,
             "wastewater_by_disease":wastewater_by_disease_points,
-            "models":models,"selected_model":next((m["name"] for m in models if m["mae"]==min((x["mae"] for x in models if x["mae"] is not None),default=None)),"Admissions only"),
+            "models":models,"selected_model":next((m["name"] for m in models if m.get("selection_mae")==min((x["selection_mae"] for x in models if x.get("selection_mae") is not None),default=None)),"Admissions only"),
             "sources":statuses,"generated_at":datetime.utcnow().isoformat(timespec="seconds")+"Z",
             "occupancy":occupancy}
 
